@@ -26,7 +26,13 @@ pub enum AppPhase {
 pub struct AppState {
     #[serde(default)]
     pub phase: AppPhase,
-    pub next_bathroom_break: DateTime<Utc>,
+    /// Seconds the browser has been running since the last bathroom break.
+    /// Only time with a browser open counts toward the break interval, so a
+    /// machine that was off (or idle without a browser) never boots straight
+    /// into a break. State files from older versions carry a wall-clock
+    /// `next_bathroom_break` instead; serde ignores it and this starts at 0.
+    #[serde(default)]
+    pub browser_seconds_since_break: u64,
     #[serde(default)]
     pub violation_count: u32,
     #[serde(default)]
@@ -37,7 +43,7 @@ impl Default for AppState {
     fn default() -> Self {
         AppState {
             phase: AppPhase::Normal,
-            next_bathroom_break: Utc::now() + chrono::Duration::hours(2),
+            browser_seconds_since_break: 0,
             violation_count: 0,
             violation_window_start: None,
         }
@@ -107,11 +113,23 @@ impl AppState {
         matches!(self.phase, AppPhase::BathroomBreak { until } if Utc::now() < until)
     }
 
-    pub fn is_bathroom_break_time(&self) -> bool {
+    /// True while a break is running, or once the browser has been in use for
+    /// at least `interval_hours` since the last break.
+    pub fn is_bathroom_break_time(&self, interval_hours: u64) -> bool {
         if let AppPhase::BathroomBreak { until } = self.phase {
             return Utc::now() < until;
         }
-        Utc::now() >= self.next_bathroom_break
+        self.browser_seconds_since_break >= interval_hours * 3600
+    }
+
+    /// Browser-running seconds left before the next break is due.
+    pub fn browser_seconds_until_break(&self, interval_hours: u64) -> u64 {
+        (interval_hours * 3600).saturating_sub(self.browser_seconds_since_break)
+    }
+
+    /// Count `seconds` of browser use toward the next break.
+    pub fn add_browser_time(&mut self, seconds: u64) {
+        self.browser_seconds_since_break = self.browser_seconds_since_break.saturating_add(seconds);
     }
 
     pub fn blocked_until(&self) -> Option<DateTime<Utc>> {
@@ -177,11 +195,23 @@ impl AppState {
         }
     }
 
-    pub fn start_bathroom_break(&mut self, duration_minutes: u64, interval_hours: u64) {
+    /// Count one daemon tick of `seconds` toward the next break, but only if a
+    /// browser is open and it isn't blocked or on a break. Returns whether any
+    /// time was added.
+    pub fn record_browser_tick(&mut self, browser_running: bool, seconds: u64) -> bool {
+        if !browser_running || seconds == 0 || self.is_blocked() || self.is_in_bathroom_break() {
+            return false;
+        }
+        self.add_browser_time(seconds);
+        true
+    }
+
+    /// Start a break and restart the browser-use count toward the next one.
+    pub fn start_bathroom_break(&mut self, duration_minutes: u64) {
         self.phase = AppPhase::BathroomBreak {
             until: Utc::now() + chrono::Duration::minutes(duration_minutes as i64),
         };
-        self.next_bathroom_break = Utc::now() + chrono::Duration::hours(interval_hours as i64);
+        self.browser_seconds_since_break = 0;
     }
 
     pub fn end_bathroom_break(&mut self) {
@@ -211,7 +241,8 @@ mod tests {
         assert_eq!(state.phase, AppPhase::Normal);
         assert!(!state.is_blocked());
         assert!(!state.is_in_bathroom_break());
-        assert!(state.next_bathroom_break > Utc::now());
+        assert_eq!(state.browser_seconds_since_break, 0);
+        assert!(!state.is_bathroom_break_time(2));
     }
 
     #[test]
@@ -232,8 +263,8 @@ mod tests {
 
         assert_eq!(original_state.phase, loaded_state.phase);
         assert_eq!(
-            original_state.next_bathroom_break,
-            loaded_state.next_bathroom_break
+            original_state.browser_seconds_since_break,
+            loaded_state.browser_seconds_since_break
         );
     }
 
@@ -328,23 +359,24 @@ mod tests {
     #[test]
     fn test_is_bathroom_break_time_not_in_break() {
         let state = AppState {
-            next_bathroom_break: Utc::now() - chrono::Duration::minutes(1), // Past time
+            browser_seconds_since_break: 2 * 3600, // Browser used for the whole interval
             phase: AppPhase::Normal,
             ..Default::default()
         };
 
-        assert!(state.is_bathroom_break_time());
+        assert!(state.is_bathroom_break_time(2));
     }
 
     #[test]
     fn test_is_bathroom_break_time_future() {
         let state = AppState {
-            next_bathroom_break: Utc::now() + chrono::Duration::minutes(10), // Future time
+            browser_seconds_since_break: 2 * 3600 - 600, // 10 minutes of browser use to go
             phase: AppPhase::Normal,
             ..Default::default()
         };
 
-        assert!(!state.is_bathroom_break_time());
+        assert!(!state.is_bathroom_break_time(2));
+        assert_eq!(state.browser_seconds_until_break(2), 600);
     }
 
     #[test]
@@ -356,7 +388,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(state.is_bathroom_break_time());
+        assert!(state.is_bathroom_break_time(2));
     }
 
     #[test]
@@ -368,7 +400,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(!state.is_bathroom_break_time());
+        assert!(!state.is_bathroom_break_time(2));
     }
 
     #[test]
@@ -377,7 +409,7 @@ mod tests {
         assert!(!state.is_in_bathroom_break());
         assert!(state.bathroom_break_until().is_none());
 
-        state.start_bathroom_break(10, 3);
+        state.start_bathroom_break(10);
 
         assert!(state.is_in_bathroom_break());
         assert!(state.bathroom_break_until().is_some());
@@ -388,11 +420,83 @@ mod tests {
             assert!(time_diff < 2); // Allow 2 seconds difference
         }
 
-        let expected_next_break = Utc::now() + chrono::Duration::hours(3);
-        let time_diff = (state.next_bathroom_break - expected_next_break)
-            .num_seconds()
-            .abs();
-        assert!(time_diff < 2); // Allow 2 seconds difference
+        // Starting a break restarts the browser-use count.
+        assert_eq!(state.browser_seconds_since_break, 0);
+    }
+
+    #[test]
+    fn test_start_bathroom_break_resets_browser_time() {
+        let mut state = AppState {
+            browser_seconds_since_break: 3 * 3600,
+            ..Default::default()
+        };
+        state.start_bathroom_break(5);
+        assert_eq!(state.browser_seconds_since_break, 0);
+        state.end_bathroom_break();
+        assert!(!state.is_bathroom_break_time(2));
+    }
+
+    #[test]
+    fn test_browser_time_accumulates_to_break() {
+        let mut state = AppState::default();
+        // 119 one-minute ticks with the browser open: not yet.
+        for _ in 0..119 {
+            state.add_browser_time(60);
+        }
+        assert!(!state.is_bathroom_break_time(2));
+        assert_eq!(state.browser_seconds_until_break(2), 60);
+        state.add_browser_time(60);
+        assert!(state.is_bathroom_break_time(2));
+        assert_eq!(state.browser_seconds_until_break(2), 0);
+    }
+
+    #[test]
+    fn test_browser_tick_only_counts_while_browser_running() {
+        let mut state = AppState::default();
+        // Machine on, no browser: nothing counts, however long.
+        for _ in 0..1000 {
+            assert!(!state.record_browser_tick(false, 60));
+        }
+        assert_eq!(state.browser_seconds_since_break, 0);
+        assert!(state.record_browser_tick(true, 60));
+        assert_eq!(state.browser_seconds_since_break, 60);
+    }
+
+    #[test]
+    fn test_browser_tick_not_counted_while_blocked_or_on_break() {
+        let mut state = AppState::default();
+        state.block_browser(10);
+        assert!(!state.record_browser_tick(true, 60));
+        state.start_bathroom_break(5);
+        assert!(!state.record_browser_tick(true, 60));
+        assert_eq!(state.browser_seconds_since_break, 0);
+    }
+
+    #[test]
+    fn test_old_state_with_wall_clock_break_does_not_force_break() {
+        // A v0.7.0 state file whose wall-clock next break passed overnight.
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file
+            .write_all(
+                br#"{"phase":"Normal","next_bathroom_break":"2026-12-08T20:00:00Z","violation_count":0,"violation_window_start":null}"#,
+            )
+            .unwrap();
+
+        let state = AppState::load(temp_file.path()).unwrap();
+        assert_eq!(state.browser_seconds_since_break, 0);
+        assert!(!state.is_bathroom_break_time(2));
+    }
+
+    #[test]
+    fn test_browser_time_survives_save_and_load() {
+        let temp_file = NamedTempFile::new().unwrap();
+        let mut state = AppState::default();
+        state.add_browser_time(5400);
+        state.save(temp_file.path()).unwrap();
+
+        let loaded = AppState::load(temp_file.path()).unwrap();
+        assert_eq!(loaded.browser_seconds_since_break, 5400);
+        assert_eq!(loaded.browser_seconds_until_break(2), 1800);
     }
 
     #[test]
@@ -411,16 +515,12 @@ mod tests {
     }
 
     #[test]
-    fn test_default_next_break_is_two_hours_out() {
+    fn test_default_next_break_is_full_interval_of_browser_use_away() {
         let state = AppState::default();
 
         assert_eq!(state.phase, AppPhase::Normal);
-
-        let expected_next_break = Utc::now() + chrono::Duration::hours(2);
-        let time_diff = (state.next_bathroom_break - expected_next_break)
-            .num_seconds()
-            .abs();
-        assert!(time_diff < 2);
+        assert_eq!(state.browser_seconds_until_break(2), 2 * 3600);
+        assert!(!state.is_bathroom_break_time(2));
     }
 
     #[test]
@@ -525,7 +625,7 @@ mod tests {
         let mut state = AppState::default();
 
         // Start break
-        state.start_bathroom_break(10, 3);
+        state.start_bathroom_break(10);
         assert!(state.is_in_bathroom_break());
         assert!(state.bathroom_break_until().is_some());
 
@@ -535,7 +635,7 @@ mod tests {
         assert!(state.bathroom_break_until().is_none());
 
         // Start another break
-        state.start_bathroom_break(5, 2);
+        state.start_bathroom_break(5);
         assert!(state.is_in_bathroom_break());
         assert!(state.bathroom_break_until().is_some());
     }
