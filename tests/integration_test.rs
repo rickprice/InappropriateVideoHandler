@@ -189,6 +189,15 @@ async fn test_browser_manager_integration() {
 #[test]
 #[serial]
 fn test_background_manager_integration() {
+    if std::process::Command::new("feh")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("feh not installed; skipping test");
+        return;
+    }
+
     let bg = BackgroundManager::new();
 
     assert!(bg.set_normal_background("/tmp/test_normal.jpg").is_ok());
