@@ -116,7 +116,6 @@ impl BrowserManager {
         Ok(pids)
     }
 
-    #[allow(dead_code)]
     pub fn has_running_processes(&self) -> bool {
         !self.find_browser_pids().unwrap_or_default().is_empty()
     }
