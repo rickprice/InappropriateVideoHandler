@@ -15,8 +15,21 @@ pub struct Config {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BrowserConfig {
     pub executable: String,
+    /// Extra arguments passed to the browser before the URL.
+    #[serde(default = "default_browser_args")]
+    pub args: Vec<String>,
     pub url: String,
     pub process_name: String,
+}
+
+/// Open Chrome in the existing signed-in "Default" profile (so Google keeps
+/// the watch history) and suppress the "Restore pages?" bubble so only the
+/// supplied URL is shown.
+pub fn default_browser_args() -> Vec<String> {
+    vec![
+        "--profile-directory=Default".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
+    ]
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,6 +96,7 @@ impl Default for Config {
         Config {
             browser: BrowserConfig {
                 executable: "google-chrome-stable".to_string(),
+                args: default_browser_args(),
                 url: "https://www.youtube.com".to_string(),
                 process_name: "chrome".to_string(),
             },
@@ -185,6 +199,13 @@ mod tests {
         assert_eq!(config.browser.executable, "google-chrome-stable");
         assert_eq!(config.browser.url, "https://www.youtube.com");
         assert_eq!(config.browser.process_name, "chrome");
+        assert_eq!(
+            config.browser.args,
+            vec![
+                "--profile-directory=Default",
+                "--disable-session-crashed-bubble"
+            ]
+        );
         assert_eq!(config.monitoring.check_frequency_seconds, 60);
         assert_eq!(config.timeouts.blacklist_timeout_minutes, 1);
         assert_eq!(config.timeouts.bathroom_break_minutes, 4);
@@ -276,6 +297,8 @@ files:
         assert_eq!(config.browser.executable, "chromium");
         assert_eq!(config.browser.url, "https://example.com");
         assert_eq!(config.browser.process_name, "chromium");
+        // `args` omitted from the YAML falls back to the signed-in-profile defaults.
+        assert_eq!(config.browser.args, default_browser_args());
         assert_eq!(config.monitoring.check_frequency_seconds, 30);
         assert_eq!(config.timeouts.blacklist_timeout_minutes, 15);
         assert_eq!(config.timeouts.bathroom_break_minutes, 5);
@@ -320,9 +343,46 @@ browser:
     }
 
     #[test]
+    fn test_config_load_explicit_browser_args() {
+        let yaml = r#"
+browser:
+  executable: "chromium"
+  args: ["--profile-directory=Profile 1"]
+  url: "https://example.com"
+  process_name: "chromium"
+monitoring:
+  check_frequency_seconds: 30
+timeouts:
+  blacklist_timeout_minutes: 15
+  bathroom_break_minutes: 5
+  bathroom_break_interval_hours: 2
+backgrounds:
+  normal: "/n.png"
+  blocked: "/b.png"
+  bathroom_break: "/x.png"
+files:
+  blacklist: "b.txt"
+  whitelist: "w.txt"
+  state_file: "/s.json"
+"#;
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(yaml.as_bytes()).unwrap();
+        let config = Config::load(temp_file.path()).unwrap();
+        assert_eq!(config.browser.args, vec!["--profile-directory=Profile 1"]);
+
+        // An explicit empty list disables the extra arguments.
+        let yaml_empty = yaml.replace(r#"["--profile-directory=Profile 1"]"#, "[]");
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(yaml_empty.as_bytes()).unwrap();
+        let config = Config::load(temp_file.path()).unwrap();
+        assert!(config.browser.args.is_empty());
+    }
+
+    #[test]
     fn test_browser_config_fields() {
         let config = BrowserConfig {
             executable: "test_browser".to_string(),
+            args: vec!["--a".to_string()],
             url: "https://test.com".to_string(),
             process_name: "test_process".to_string(),
         };

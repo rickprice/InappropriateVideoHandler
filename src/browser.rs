@@ -7,6 +7,7 @@ use tokio::time::{Duration, sleep};
 
 pub struct BrowserManager {
     executable: String,
+    args: Vec<String>,
     process_name: String,
 }
 
@@ -14,13 +15,26 @@ impl BrowserManager {
     pub fn new(executable: String, process_name: String) -> Self {
         BrowserManager {
             executable,
+            args: Vec::new(),
             process_name,
         }
     }
 
+    /// Set extra arguments passed to the browser before the URL.
+    pub fn with_args(mut self, args: Vec<String>) -> Self {
+        self.args = args;
+        self
+    }
+
     pub fn start_browser(&self, url: &str) -> Result<Child> {
-        info!("Starting browser: '{}' '{}'", self.executable, url);
-        let child = Command::new(&self.executable).arg(url).spawn()?;
+        info!(
+            "Starting browser: '{}' {:?} '{}'",
+            self.executable, self.args, url
+        );
+        let child = Command::new(&self.executable)
+            .args(&self.args)
+            .arg(url)
+            .spawn()?;
         info!("Browser spawned with pid {}", child.id());
         Ok(child)
     }
@@ -123,6 +137,54 @@ mod tests {
 
         assert_eq!(manager.executable, "google-chrome-stable");
         assert_eq!(manager.process_name, "chrome");
+    }
+
+    #[test]
+    fn test_browser_manager_new_has_no_args() {
+        let manager = make_manager("google-chrome-stable", "chrome");
+        assert!(manager.args.is_empty());
+    }
+
+    #[test]
+    fn test_browser_manager_with_args() {
+        let manager = make_manager("google-chrome-stable", "chrome").with_args(vec![
+            "--profile-directory=Default".to_string(),
+            "--disable-session-crashed-bubble".to_string(),
+        ]);
+        assert_eq!(
+            manager.args,
+            vec![
+                "--profile-directory=Default",
+                "--disable-session-crashed-bubble"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_start_browser_passes_args_before_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("argv.txt");
+        // Run `sh -c` instead of exec'ing a freshly written script, which can
+        // fail with ETXTBSY when other tests fork concurrently.
+        let manager = make_manager("sh", "nonexistent-process").with_args(vec![
+            "-c".to_string(),
+            format!("printf '%s\\n' \"$@\" > '{}'", out.display()),
+            "fake-browser".to_string(),
+            "--profile-directory=Default".to_string(),
+            "--x".to_string(),
+        ]);
+        let status = manager
+            .start_browser("https://www.youtube.com/watch?v=abc")
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(status.success());
+
+        let argv = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            argv,
+            "--profile-directory=Default\n--x\nhttps://www.youtube.com/watch?v=abc\n"
+        );
     }
 
     #[test]
