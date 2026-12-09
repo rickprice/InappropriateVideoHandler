@@ -48,6 +48,14 @@ pub struct TimeoutConfig {
     pub hard_lock_minutes: u64,
     #[serde(default = "default_retry_reset_minutes")]
     pub retry_reset_minutes: u64,
+    /// Minutes away from the browser (closed, machine asleep or off) after
+    /// which the browser-use count toward the next break starts over.
+    #[serde(default = "default_bathroom_break_reset_minutes")]
+    pub bathroom_break_reset_minutes: u64,
+}
+
+fn default_bathroom_break_reset_minutes() -> u64 {
+    20
 }
 
 fn default_grace_retries() -> u32 {
@@ -110,6 +118,7 @@ impl Default for Config {
                 grace_retries: 3,
                 hard_lock_minutes: 40,
                 retry_reset_minutes: 20,
+                bathroom_break_reset_minutes: 20,
             },
             backgrounds: BackgroundConfig {
                 normal: format!(
@@ -210,6 +219,7 @@ mod tests {
         assert_eq!(config.timeouts.blacklist_timeout_minutes, 1);
         assert_eq!(config.timeouts.bathroom_break_minutes, 5);
         assert_eq!(config.timeouts.bathroom_break_interval_hours, 2);
+        assert_eq!(config.timeouts.bathroom_break_reset_minutes, 20);
         assert_eq!(
             config.backgrounds.normal,
             format!(
@@ -303,6 +313,7 @@ files:
         assert_eq!(config.timeouts.blacklist_timeout_minutes, 15);
         assert_eq!(config.timeouts.bathroom_break_minutes, 5);
         assert_eq!(config.timeouts.bathroom_break_interval_hours, 2);
+        assert_eq!(config.timeouts.bathroom_break_reset_minutes, 20);
         assert_eq!(config.backgrounds.normal, "/test/normal.png");
         assert_eq!(config.backgrounds.blocked, "/test/blocked.png");
         assert_eq!(config.backgrounds.bathroom_break, "/test/break.png");
@@ -410,11 +421,13 @@ files:
             grace_retries: 3,
             hard_lock_minutes: 40,
             retry_reset_minutes: 20,
+            bathroom_break_reset_minutes: 30,
         };
 
         assert_eq!(config.blacklist_timeout_minutes, 20);
         assert_eq!(config.bathroom_break_minutes, 15);
         assert_eq!(config.bathroom_break_interval_hours, 4);
+        assert_eq!(config.bathroom_break_reset_minutes, 30);
     }
 
     #[test]

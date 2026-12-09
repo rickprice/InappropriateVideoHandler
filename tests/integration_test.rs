@@ -7,7 +7,7 @@ use inappropriate_video_handler::config::{
 use inappropriate_video_handler::filter::Filter;
 use inappropriate_video_handler::state::AppState;
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use serial_test::serial;
 use std::fs;
 use std::io::Write;
@@ -31,6 +31,7 @@ fn create_test_config() -> Config {
             grace_retries: 3,
             hard_lock_minutes: 40,
             retry_reset_minutes: 20,
+            bathroom_break_reset_minutes: 20,
         },
         backgrounds: BackgroundConfig {
             normal: "/tmp/test_normal.jpg".to_string(),
@@ -105,7 +106,7 @@ fn test_state_persistence_workflow() {
     assert!(loaded_state.is_blocked());
 
     let mut state = loaded_state;
-    state.start_bathroom_break(5, 2);
+    state.start_bathroom_break(5);
     assert!(state.is_in_bathroom_break());
     state.save(&state_file).unwrap();
 
@@ -239,7 +240,7 @@ async fn test_complete_workflow_simulation() {
     assert!(loaded_state.is_blocked());
 
     let mut state = loaded_state;
-    state.start_bathroom_break(5, 2);
+    state.start_bathroom_break(5);
     assert!(state.is_in_bathroom_break());
 
     state.save(&state_file).unwrap();
@@ -256,9 +257,9 @@ fn test_timeout_expiration_logic() {
     std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(!state.is_blocked());
 
-    state.start_bathroom_break(0, 1);
+    state.start_bathroom_break(0);
     std::thread::sleep(std::time::Duration::from_millis(10));
-    assert!(!state.is_bathroom_break_time());
+    assert!(!state.is_bathroom_break_time(1));
 }
 
 #[test]
@@ -348,11 +349,8 @@ fn test_time_calculations() {
         panic!("blocked_until should be set");
     }
 
-    state.start_bathroom_break(3, 2);
+    state.start_bathroom_break(3);
 
-    let expected_next = Utc::now() + Duration::hours(2);
-    let time_diff = (state.next_bathroom_break - expected_next)
-        .num_seconds()
-        .abs();
-    assert!(time_diff < 5);
+    assert_eq!(state.browser_seconds_since_break, 0);
+    assert_eq!(state.browser_seconds_until_break(2), 2 * 3600);
 }

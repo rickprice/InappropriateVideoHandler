@@ -17,6 +17,7 @@ timeouts:
   grace_retries: 3
   hard_lock_minutes: 40
   retry_reset_minutes: 20
+  bathroom_break_reset_minutes: 20
 
 backgrounds:
   normal: "~/.config/inappropriate-video-handler/wallpaper/normal.jpg"

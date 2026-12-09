@@ -5,13 +5,14 @@ mod filter;
 mod state;
 mod window_monitor;
 
-use chrono::Utc;
+use chrono::{DateTime, Local, Utc};
 use clap::Parser;
 use log::{debug, error, info, warn};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
+use std::time::Instant;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{Duration, sleep};
 
@@ -155,6 +156,10 @@ async fn main() {
         config.timeouts.retry_reset_minutes
     );
     debug!(
+        "  timeouts.bathroom_break_reset_minutes = {}",
+        config.timeouts.bathroom_break_reset_minutes
+    );
+    debug!(
         "  timeouts.bathroom_break_minutes = {}",
         config.timeouts.bathroom_break_minutes
     );
@@ -189,12 +194,15 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
         state.is_in_bathroom_break(),
         state.violation_count
     );
-    debug!("  next_bathroom_break = {}", state.next_bathroom_break);
+    debug!(
+        "  browser_seconds_since_break = {}",
+        state.browser_seconds_since_break
+    );
     if let Some(until) = state.blocked_until() {
-        debug!("  blocked_until = {}", until);
+        debug!("  blocked_until = {}", local_time(until));
     }
     if let Some(until) = state.bathroom_break_until() {
-        debug!("  bathroom_break_until = {}", until);
+        debug!("  bathroom_break_until = {}", local_time(until));
     }
 
     let bg = BackgroundManager::new();
@@ -206,13 +214,24 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
 
     if state.is_blocked() {
         println!("Browser is currently blocked");
-        info!("Browser blocked until {:?}", state.blocked_until());
+        if let Some(until) = state.blocked_until() {
+            info!("Browser blocked until {}", local_time(until));
+        }
         browser_manager.kill_browser_processes().await?;
         bg.set_blocked_background(&config.backgrounds.blocked)?;
         return Ok(());
     }
 
-    if state.is_bathroom_break_time() {
+    // Only browser-running time (counted by the daemon) moves this toward a
+    // break, so a fresh login after the machine was off doesn't start with one.
+    if state.reset_break_count_if_away(Utc::now(), config.timeouts.bathroom_break_reset_minutes) {
+        info!(
+            "Away from the browser for {}+ minutes; bathroom break count reset",
+            config.timeouts.bathroom_break_reset_minutes
+        );
+        state.save(&config.files.state_file)?;
+    }
+    if state.is_bathroom_break_time(config.timeouts.bathroom_break_interval_hours) {
         if !matches!(state.phase, AppPhase::BathroomBreak { .. }) {
             info!(
                 "Starting bathroom break: duration={}m interval={}h",
@@ -220,17 +239,14 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
                 config.timeouts.bathroom_break_interval_hours
             );
             browser_manager.kill_browser_processes().await?;
-            state.start_bathroom_break(
-                config.timeouts.bathroom_break_minutes,
-                config.timeouts.bathroom_break_interval_hours,
-            );
+            state.start_bathroom_break(config.timeouts.bathroom_break_minutes);
             state.save(&config.files.state_file)?;
         }
 
         if let AppPhase::BathroomBreak { until } = state.phase {
             if Utc::now() < until {
                 println!("It's bathroom break time");
-                info!("Bathroom break active until {}", until);
+                info!("Bathroom break active until {}", local_time(until));
                 browser_manager.kill_browser_processes().await?;
                 bg.set_bathroom_break_background(&config.backgrounds.bathroom_break)?;
                 return Ok(());
@@ -275,6 +291,14 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Format a timestamp in local time, the same way as the log line prefix,
+/// so times inside messages line up with when they were logged.
+fn local_time(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
 /// Start the browser again once a bathroom break is over, using the configured
@@ -349,6 +373,9 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
     // external (e.g. a `--start-browser` invocation) that writes the file
     // changes its mtime and is picked up on the next tick regardless.
     let mut cached: Option<(AppState, std::time::SystemTime)> = None;
+    let mut last_tick: Option<Instant> = None;
+    // A tick never counts for more than two check periods of browser time.
+    let max_tick_secs = config.monitoring.check_frequency_seconds.max(1) * 2;
 
     loop {
         debug!("--- daemon tick ---");
@@ -364,12 +391,25 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
         let mut state_dirty = false;
 
         debug!(
-            "State: blocked={} in_bathroom_break={} violation_count={} next_break={}",
+            "State: blocked={} in_bathroom_break={} violation_count={} browser_secs_since_break={}",
             state.is_blocked(),
             state.is_in_bathroom_break(),
             state.violation_count,
-            state.next_bathroom_break
+            state.browser_seconds_since_break
         );
+
+        // Count browser-running time toward the next break. Time is measured
+        // with a monotonic clock between ticks (which doesn't advance during
+        // suspend) and capped, so a sleep/resume or a stalled tick can't add a
+        // big jump. The first tick after start adds nothing.
+        let tick_now = Instant::now();
+        let tick_secs = last_tick
+            .map(|t| tick_now.duration_since(t).as_secs())
+            .unwrap_or(0)
+            .min(max_tick_secs);
+        last_tick = Some(tick_now);
+        let browser_pids = browser_manager.get_pids();
+        let browser_running = !browser_pids.is_empty();
 
         // End any expired bathroom break first so the rest of the loop sees clean state,
         // then bring the browser back the same way `--start-browser` would.
@@ -377,7 +417,7 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
         if let AppPhase::BathroomBreak { until } = state.phase
             && Utc::now() >= until
         {
-            info!("Bathroom break expired at {}", until);
+            info!("Bathroom break expired at {}", local_time(until));
             println!("Bathroom break ended");
             state.end_bathroom_break();
             state_dirty = true;
@@ -387,7 +427,6 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
         // Check window titles for violations — skipped during a bathroom break since
         // the browser should not be running and the user should be away from the screen.
         if !state.is_in_bathroom_break() {
-            let browser_pids = browser_manager.get_pids();
             if let Ok(titles) = window_monitor.get_browser_window_titles(&browser_pids) {
                 if !titles.is_empty() {
                     info!(
@@ -457,11 +496,31 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             }
         }
 
-        // Initiate a scheduled bathroom break — only when the browser is not already
-        // in a cooldown block, to keep the two states distinct.
-        if !state.is_blocked()
+        if browser_running
+            && state
+                .reset_break_count_if_away(Utc::now(), config.timeouts.bathroom_break_reset_minutes)
+        {
+            info!(
+                "Browser back after {}+ minutes away; bathroom break count reset",
+                config.timeouts.bathroom_break_reset_minutes
+            );
+            state_dirty = true;
+        }
+        if state.record_browser_tick(browser_running, tick_secs, Utc::now()) {
+            state_dirty = true;
+            debug!(
+                "Browser in use: {}s until next bathroom break",
+                state.browser_seconds_until_break(config.timeouts.bathroom_break_interval_hours)
+            );
+        }
+
+        // Initiate a scheduled bathroom break once the browser has been in use for
+        // the whole interval — never while no browser is open, and not during a
+        // cooldown block, to keep the two states distinct.
+        if browser_running
+            && !state.is_blocked()
             && !state.is_in_bathroom_break()
-            && Utc::now() >= state.next_bathroom_break
+            && state.is_bathroom_break_time(config.timeouts.bathroom_break_interval_hours)
         {
             info!(
                 "Bathroom break: duration={}m next_interval={}h",
@@ -470,10 +529,7 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             );
             println!("Initiating bathroom break");
             browser_manager.kill_browser_processes().await?;
-            state.start_bathroom_break(
-                config.timeouts.bathroom_break_minutes,
-                config.timeouts.bathroom_break_interval_hours,
-            );
+            state.start_bathroom_break(config.timeouts.bathroom_break_minutes);
             state_dirty = true;
         }
 
@@ -566,6 +622,17 @@ mod tests {
     }
 
     #[test]
+    fn test_local_time_matches_log_prefix_format() {
+        let t = Utc::now();
+        let expected = t
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        assert_eq!(local_time(t), expected);
+        assert!(!local_time(t).contains("UTC"));
+    }
+
+    #[test]
     fn test_relaunch_after_break_starts_browser_with_configured_args() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("argv.txt");
@@ -609,7 +676,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("argv.txt");
         let mut state = AppState::default();
-        state.start_bathroom_break(5, 2);
+        state.start_bathroom_break(5);
 
         assert!(!relaunch_browser_after_break(
             &state,
