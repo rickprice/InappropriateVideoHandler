@@ -17,6 +17,7 @@ fn create_test_config() -> Config {
     Config {
         browser: BrowserConfig {
             executable: "echo".to_string(),
+            args: vec!["--profile-directory=Default".to_string()],
             url: "https://test.com".to_string(),
             process_name: "test-process".to_string(),
         },

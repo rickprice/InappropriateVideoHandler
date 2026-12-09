@@ -1,5 +1,6 @@
 browser:
   executable: "echo"
+  args: ["--profile-directory=Default", "--disable-session-crashed-bubble"]
   url: "https://test.example.com"
   process_name: "test-echo"
 

@@ -1,5 +1,8 @@
 browser:
   executable: "google-chrome-stable"
+  # Use the signed-in "Default" profile so Google keeps the watch history,
+  # and suppress the "Restore pages?" bubble so only the URL below opens.
+  args: ["--profile-directory=Default", "--disable-session-crashed-bubble"]
   url: "https://www.youtube.com"
   process_name: "chrome"
 

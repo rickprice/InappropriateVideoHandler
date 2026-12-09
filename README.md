@@ -40,6 +40,8 @@ cargo build --release
 
 Use this command as the browser launcher in your desktop environment instead of calling Chrome directly. It always sets the desktop wallpaper to reflect the current state, and will refuse to open the browser if a block or break is active.
 
+By default Chrome is launched as `google-chrome-stable --profile-directory=Default --disable-session-crashed-bubble <url>`, so it uses the existing signed-in profile and only opens the supplied URL. For Chrome not to reopen old tabs on a fresh start, set that profile's **On startup** setting to *Open the New Tab page*. If Chrome is already running with that profile, the URL opens as a new tab in the existing window.
+
 ### Custom config file
 
 ```bash
@@ -55,6 +57,7 @@ All configuration lives in `config.yaml` (default location, overridable with `-c
 ```yaml
 browser:
   executable: "google-chrome-stable"   # Command used to launch the browser
+  args: ["--profile-directory=Default", "--disable-session-crashed-bubble"]  # Passed before the URL
   url: "https://www.youtube.com"        # URL opened by --start-browser
   process_name: "chrome"               # Process name used to find and kill Chrome
 
@@ -87,6 +90,7 @@ files:
 | Key | Description | Default |
 |-----|-------------|---------|
 | `browser.executable` | Path or name of the browser binary | `google-chrome-stable` |
+| `browser.args` | Extra arguments passed to the browser before the URL. The defaults open Chrome in the signed-in `Default` profile (so Google keeps the watch history) and suppress the "Restore pages?" bubble. Set `[]` to pass none, or e.g. `--profile-directory=Profile 1` for another profile | `["--profile-directory=Default", "--disable-session-crashed-bubble"]` |
 | `browser.url` | URL opened when `--start-browser` is used | `https://www.youtube.com` |
 | `browser.process_name` | Process name matched by `pgrep` to kill the browser | `chrome` |
 

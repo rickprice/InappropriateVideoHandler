@@ -131,6 +131,7 @@ async fn main() {
 
     info!("Config loaded from '{}'", cli.config);
     debug!("  browser.executable = '{}'", config.browser.executable);
+    debug!("  browser.args = {:?}", config.browser.args);
     debug!("  browser.process_name = '{}'", config.browser.process_name);
     debug!("  browser.url = '{}'", config.browser.url);
     debug!(
@@ -200,7 +201,8 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
     let browser_manager = BrowserManager::new(
         config.browser.executable.clone(),
         config.browser.process_name.clone(),
-    );
+    )
+    .with_args(config.browser.args.clone());
 
     if state.is_blocked() {
         println!("Browser is currently blocked");
@@ -260,8 +262,8 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
     }
 
     info!(
-        "Starting browser: executable='{}' url='{}'",
-        config.browser.executable, config.browser.url
+        "Starting browser: executable='{}' args={:?} url='{}'",
+        config.browser.executable, config.browser.args, config.browser.url
     );
 
     match browser_manager.start_browser(&config.browser.url) {
@@ -294,7 +296,8 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
     let browser_manager = BrowserManager::new(
         config.browser.executable.clone(),
         config.browser.process_name.clone(),
-    );
+    )
+    .with_args(config.browser.args.clone());
 
     let mut sigterm = signal(SignalKind::terminate())?;
     let bg = BackgroundManager::new();
