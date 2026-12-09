@@ -269,6 +269,8 @@ cargo test --lib
 cargo test
 ```
 
+Tests that change the desktop background need `feh`. When `feh` isn't installed (for example in CI or a container), those tests print "feh not installed; skipping test" and pass without running.
+
 ## License
 
 Licensed under the MIT License. See LICENSE file for details.
