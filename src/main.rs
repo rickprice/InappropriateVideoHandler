@@ -156,6 +156,10 @@ async fn main() {
         config.timeouts.retry_reset_minutes
     );
     debug!(
+        "  timeouts.bathroom_break_reset_minutes = {}",
+        config.timeouts.bathroom_break_reset_minutes
+    );
+    debug!(
         "  timeouts.bathroom_break_minutes = {}",
         config.timeouts.bathroom_break_minutes
     );
@@ -220,6 +224,13 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
 
     // Only browser-running time (counted by the daemon) moves this toward a
     // break, so a fresh login after the machine was off doesn't start with one.
+    if state.reset_break_count_if_away(Utc::now(), config.timeouts.bathroom_break_reset_minutes) {
+        info!(
+            "Away from the browser for {}+ minutes; bathroom break count reset",
+            config.timeouts.bathroom_break_reset_minutes
+        );
+        state.save(&config.files.state_file)?;
+    }
     if state.is_bathroom_break_time(config.timeouts.bathroom_break_interval_hours) {
         if !matches!(state.phase, AppPhase::BathroomBreak { .. }) {
             info!(
@@ -485,7 +496,17 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             }
         }
 
-        if state.record_browser_tick(browser_running, tick_secs) {
+        if browser_running
+            && state
+                .reset_break_count_if_away(Utc::now(), config.timeouts.bathroom_break_reset_minutes)
+        {
+            info!(
+                "Browser back after {}+ minutes away; bathroom break count reset",
+                config.timeouts.bathroom_break_reset_minutes
+            );
+            state_dirty = true;
+        }
+        if state.record_browser_tick(browser_running, tick_secs, Utc::now()) {
             state_dirty = true;
             debug!(
                 "Browser in use: {}s until next bathroom break",

@@ -31,6 +31,7 @@ fn create_test_config() -> Config {
             grace_retries: 3,
             hard_lock_minutes: 40,
             retry_reset_minutes: 20,
+            bathroom_break_reset_minutes: 20,
         },
         backgrounds: BackgroundConfig {
             normal: "/tmp/test_normal.jpg".to_string(),

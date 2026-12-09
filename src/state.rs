@@ -33,6 +33,10 @@ pub struct AppState {
     /// `next_bathroom_break` instead; serde ignores it and this starts at 0.
     #[serde(default)]
     pub browser_seconds_since_break: u64,
+    /// The last time the daemon saw the browser running. A long enough gap
+    /// since then (browser closed, machine asleep or off) restarts the count.
+    #[serde(default)]
+    pub browser_last_seen: Option<DateTime<Utc>>,
     #[serde(default)]
     pub violation_count: u32,
     #[serde(default)]
@@ -44,6 +48,7 @@ impl Default for AppState {
         AppState {
             phase: AppPhase::Normal,
             browser_seconds_since_break: 0,
+            browser_last_seen: None,
             violation_count: 0,
             violation_window_start: None,
         }
@@ -198,11 +203,36 @@ impl AppState {
     /// Count one daemon tick of `seconds` toward the next break, but only if a
     /// browser is open and it isn't blocked or on a break. Returns whether any
     /// time was added.
-    pub fn record_browser_tick(&mut self, browser_running: bool, seconds: u64) -> bool {
+    /// Also remembers `now` as the last time the browser was seen running.
+    pub fn record_browser_tick(
+        &mut self,
+        browser_running: bool,
+        seconds: u64,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if browser_running {
+            self.browser_last_seen = Some(now);
+        }
         if !browser_running || seconds == 0 || self.is_blocked() || self.is_in_bathroom_break() {
             return false;
         }
         self.add_browser_time(seconds);
+        true
+    }
+
+    /// If the browser hasn't been seen for `reset_minutes` or more (closed, or
+    /// the machine asleep or off), that time away counts as a break: the
+    /// browser-use count starts over. Returns whether it was reset.
+    pub fn reset_break_count_if_away(&mut self, now: DateTime<Utc>, reset_minutes: u64) -> bool {
+        let Some(last) = self.browser_last_seen else {
+            return false;
+        };
+        if self.browser_seconds_since_break == 0
+            || now - last < chrono::Duration::minutes(reset_minutes as i64)
+        {
+            return false;
+        }
+        self.browser_seconds_since_break = 0;
         true
     }
 
@@ -455,10 +485,10 @@ mod tests {
         let mut state = AppState::default();
         // Machine on, no browser: nothing counts, however long.
         for _ in 0..1000 {
-            assert!(!state.record_browser_tick(false, 60));
+            assert!(!state.record_browser_tick(false, 60, Utc::now()));
         }
         assert_eq!(state.browser_seconds_since_break, 0);
-        assert!(state.record_browser_tick(true, 60));
+        assert!(state.record_browser_tick(true, 60, Utc::now()));
         assert_eq!(state.browser_seconds_since_break, 60);
     }
 
@@ -466,10 +496,60 @@ mod tests {
     fn test_browser_tick_not_counted_while_blocked_or_on_break() {
         let mut state = AppState::default();
         state.block_browser(10);
-        assert!(!state.record_browser_tick(true, 60));
+        assert!(!state.record_browser_tick(true, 60, Utc::now()));
         state.start_bathroom_break(5);
-        assert!(!state.record_browser_tick(true, 60));
+        assert!(!state.record_browser_tick(true, 60, Utc::now()));
         assert_eq!(state.browser_seconds_since_break, 0);
+    }
+
+    #[test]
+    fn test_long_time_away_resets_break_count() {
+        let now = Utc::now();
+        let mut state = AppState::default();
+        state.record_browser_tick(true, 90 * 60, now - chrono::Duration::minutes(25));
+        assert_eq!(state.browser_seconds_since_break, 90 * 60);
+
+        // Back after 25 minutes asleep/closed: the count starts over.
+        assert!(state.reset_break_count_if_away(now, 20));
+        assert_eq!(state.browser_seconds_since_break, 0);
+    }
+
+    #[test]
+    fn test_short_time_away_keeps_break_count() {
+        let now = Utc::now();
+        let mut state = AppState::default();
+        state.record_browser_tick(true, 90 * 60, now - chrono::Duration::minutes(19));
+
+        assert!(!state.reset_break_count_if_away(now, 20));
+        assert_eq!(state.browser_seconds_since_break, 90 * 60);
+    }
+
+    #[test]
+    fn test_away_reset_is_exactly_at_threshold() {
+        let now = Utc::now();
+        let mut state = AppState::default();
+        state.record_browser_tick(true, 600, now - chrono::Duration::minutes(20));
+        assert!(state.reset_break_count_if_away(now, 20));
+    }
+
+    #[test]
+    fn test_away_reset_needs_a_last_seen_time() {
+        let mut state = AppState {
+            browser_seconds_since_break: 600,
+            ..Default::default()
+        };
+        assert!(!state.reset_break_count_if_away(Utc::now(), 20));
+        assert_eq!(state.browser_seconds_since_break, 600);
+    }
+
+    #[test]
+    fn test_browser_tick_updates_last_seen_only_when_running() {
+        let now = Utc::now();
+        let mut state = AppState::default();
+        state.record_browser_tick(false, 60, now);
+        assert!(state.browser_last_seen.is_none());
+        state.record_browser_tick(true, 60, now);
+        assert_eq!(state.browser_last_seen, Some(now));
     }
 
     #[test]

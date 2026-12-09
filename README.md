@@ -71,6 +71,7 @@ timeouts:
   grace_retries: 3                     # Violations allowed before a hard lock is applied
   hard_lock_minutes: 40                # How long the hard lock lasts once grace retries are exhausted
   retry_reset_minutes: 20              # Quiet period (with no violations, while not blocked) needed to reset the count
+  bathroom_break_reset_minutes: 20     # Time away from the browser (closed, asleep or off) that restarts the break count
 
 backgrounds:
   normal: "/path/to/normal.jpg"        # Wallpaper during normal operation
@@ -101,6 +102,7 @@ files:
 | `timeouts.grace_retries` | Violations allowed within the reset window before a hard lock is applied | `3` |
 | `timeouts.hard_lock_minutes` | Minutes the browser stays hard-locked once grace retries are exhausted | `40` |
 | `timeouts.retry_reset_minutes` | Minutes of quiet time (not blocked, no new violations) needed to reset the violation count | `20` |
+| `timeouts.bathroom_break_reset_minutes` | Minutes away from the browser (closed, machine asleep or off) after which the browser-use count toward the next break starts over from zero | `20` |
 | `backgrounds.normal` | Wallpaper path during normal operation | `$XDG_CONFIG_HOME/inappropriate-video-handler/wallpaper/normal.jpg` |
 | `backgrounds.blocked` | Wallpaper path while blocked | `$XDG_CONFIG_HOME/inappropriate-video-handler/wallpaper/blocked.jpg` |
 | `backgrounds.bathroom_break` | Wallpaper path during a break | `$XDG_CONFIG_HOME/inappropriate-video-handler/wallpaper/bathroom.jpg` |
@@ -177,7 +179,7 @@ The daemon tracks one of four states at any given time.
 | **Normal** | No active block or break | Allowed to run | `backgrounds.normal` |
 | **Grace Blocked** | Blacklist match; `violation_count` ≤ `grace_retries` | Killed; blocked for `blacklist_timeout_minutes` | `backgrounds.blocked` |
 | **Hard Locked** | `violation_count` exceeds `grace_retries` | Killed; blocked for `hard_lock_minutes` | `backgrounds.blocked` |
-| **Bathroom Break** | Browser has been running for the break interval since the last break (only triggered when not already blocked) | Killed; blocked for `bathroom_break_minutes`, then relaunched | `backgrounds.bathroom_break` |
+| **Bathroom Break** | Browser has been running for the break interval since the last break; being away from the browser for `bathroom_break_reset_minutes` starts the count over (only triggered when not already blocked) | Killed; blocked for `bathroom_break_minutes`, then relaunched | `backgrounds.bathroom_break` |
 
 ### Transitions
 
