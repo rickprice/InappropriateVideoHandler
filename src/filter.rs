@@ -251,6 +251,18 @@ mod tests {
     }
 
     #[test]
+    fn test_narrow_whitelist_allows_specific_title_only() {
+        let filter = make_filter(".*escape.*", r".*Madagascar:?\s*Escape\s*(2|to)\s*Africa.*");
+
+        assert!(!filter.is_blacklisted(
+            "The FULL Moto Moto Song from Madagascar Escape 2 Africa | TUNE Kids - YouTube"
+        ));
+        assert!(!filter.is_blacklisted("Madagascar: Escape 2 Africa (2008) Trailer"));
+        assert!(filter.is_blacklisted("Some other escape video - YouTube"));
+        assert!(filter.is_blacklisted("Escape Kids Music Video"));
+    }
+
+    #[test]
     fn test_check_titles_empty_list() {
         let filter = make_filter(".*porn.*", "");
         assert!(!filter.check_titles(&[]));
