@@ -105,7 +105,7 @@ impl Default for Config {
             },
             timeouts: TimeoutConfig {
                 blacklist_timeout_minutes: 1,
-                bathroom_break_minutes: 4,
+                bathroom_break_minutes: 5,
                 bathroom_break_interval_hours: 2,
                 grace_retries: 3,
                 hard_lock_minutes: 40,
@@ -208,7 +208,7 @@ mod tests {
         );
         assert_eq!(config.monitoring.check_frequency_seconds, 60);
         assert_eq!(config.timeouts.blacklist_timeout_minutes, 1);
-        assert_eq!(config.timeouts.bathroom_break_minutes, 4);
+        assert_eq!(config.timeouts.bathroom_break_minutes, 5);
         assert_eq!(config.timeouts.bathroom_break_interval_hours, 2);
         assert_eq!(
             config.backgrounds.normal,

@@ -277,6 +277,44 @@ async fn handle_start_browser(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Start the browser again once a bathroom break is over, using the configured
+/// executable, args and URL (the same launch `--start-browser` does).
+///
+/// Nothing is started if the browser is blocked, if another break has already
+/// begun, or if a browser is already running (for example one started by hand
+/// or at login), so a second window is never opened. Returns whether a browser
+/// was started.
+fn relaunch_browser_after_break(
+    state: &AppState,
+    browser_manager: &BrowserManager,
+    url: &str,
+) -> bool {
+    if state.is_blocked() || state.is_in_bathroom_break() {
+        info!("Break over but browser is blocked or a new break began; not relaunching");
+        return false;
+    }
+    if browser_manager.has_running_processes() {
+        info!("Break over and browser already running; not relaunching");
+        return false;
+    }
+
+    info!("Bathroom break over, relaunching browser at '{}'", url);
+    match browser_manager.start_browser(url) {
+        Ok(mut child) => {
+            println!("Browser restarted after bathroom break");
+            // Reap the launcher when it exits so it doesn't linger as a zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(e) => {
+            error!("Failed to relaunch browser after bathroom break: {}", e);
+            false
+        }
+    }
+}
+
 async fn run_daemon(config: &Config) -> anyhow::Result<()> {
     info!("Initialising window monitor");
     let window_monitor = WindowMonitor::new()?;
@@ -333,7 +371,9 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             state.next_bathroom_break
         );
 
-        // End any expired bathroom break first so the rest of the loop sees clean state.
+        // End any expired bathroom break first so the rest of the loop sees clean state,
+        // then bring the browser back the same way `--start-browser` would.
+        let mut break_just_ended = false;
         if let AppPhase::BathroomBreak { until } = state.phase
             && Utc::now() >= until
         {
@@ -341,6 +381,7 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             println!("Bathroom break ended");
             state.end_bathroom_break();
             state_dirty = true;
+            break_just_ended = true;
         }
 
         // Check window titles for violations — skipped during a bathroom break since
@@ -440,6 +481,16 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
             state.save(&config.files.state_file)?;
         }
 
+        if break_just_ended {
+            // Sync the wallpaper before the browser appears so the break image
+            // isn't left showing behind it.
+            if current_bg.as_ref() != Some(&BgMode::Normal) && !state.is_blocked() {
+                bg.set_normal_background(&config.backgrounds.normal)?;
+                current_bg = Some(BgMode::Normal);
+            }
+            relaunch_browser_after_break(&state, &browser_manager, &config.browser.url);
+        }
+
         // Remember what's now on disk (whichever tick wrote it) so an unchanged
         // file can be skipped on the next iteration instead of re-read.
         cached = fs::metadata(&config.files.state_file)
@@ -478,5 +529,112 @@ async fn run_daemon(config: &Config) -> anyhow::Result<()> {
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use state::AppPhase;
+
+    /// A manager whose "browser" is `sh` writing its argv to `out`, and whose
+    /// process name matches nothing, so it never looks already running.
+    fn recording_manager(out: &Path) -> BrowserManager {
+        BrowserManager::new(
+            "sh".to_string(),
+            "nonexistent-browser-process-12345".to_string(),
+        )
+        .with_args(vec![
+            "-c".to_string(),
+            format!("printf '%s\\n' \"$@\" > '{}'", out.display()),
+            "fake-browser".to_string(),
+            "--profile-directory=Default".to_string(),
+            "--disable-session-crashed-bubble".to_string(),
+        ])
+    }
+
+    fn wait_for_file(path: &Path) -> String {
+        for _ in 0..100 {
+            if let Ok(s) = fs::read_to_string(path)
+                && !s.is_empty()
+            {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("browser was not launched");
+    }
+
+    #[test]
+    fn test_relaunch_after_break_starts_browser_with_configured_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("argv.txt");
+        let mut state = AppState {
+            phase: AppPhase::BathroomBreak {
+                until: Utc::now() - chrono::Duration::seconds(1),
+            },
+            ..Default::default()
+        };
+        state.end_bathroom_break();
+
+        assert!(relaunch_browser_after_break(
+            &state,
+            &recording_manager(&out),
+            "https://www.youtube.com"
+        ));
+        assert_eq!(
+            wait_for_file(&out),
+            "--profile-directory=Default\n--disable-session-crashed-bubble\nhttps://www.youtube.com\n"
+        );
+    }
+
+    #[test]
+    fn test_relaunch_after_break_skipped_when_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("argv.txt");
+        let mut state = AppState::default();
+        state.block_browser(10);
+
+        assert!(!relaunch_browser_after_break(
+            &state,
+            &recording_manager(&out),
+            "https://www.youtube.com"
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn test_relaunch_after_break_skipped_when_new_break_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("argv.txt");
+        let mut state = AppState::default();
+        state.start_bathroom_break(5, 2);
+
+        assert!(!relaunch_browser_after_break(
+            &state,
+            &recording_manager(&out),
+            "https://www.youtube.com"
+        ));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn test_relaunch_after_break_skipped_when_browser_already_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("argv.txt");
+        // Match this very test binary with pgrep so the
+        // "browser" looks like it is already running.
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_string_lossy().to_string();
+        let manager = BrowserManager::new("sh".to_string(), name)
+            .with_args(vec!["-c".to_string(), format!("touch '{}'", out.display())]);
+
+        assert!(!relaunch_browser_after_break(
+            &AppState::default(),
+            &manager,
+            "https://www.youtube.com"
+        ));
+        assert!(!out.exists());
     }
 }

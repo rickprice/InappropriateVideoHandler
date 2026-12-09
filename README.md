@@ -66,7 +66,7 @@ monitoring:
 
 timeouts:
   blacklist_timeout_minutes: 1         # How long the browser is blocked during a grace retry
-  bathroom_break_minutes: 4            # Duration of each scheduled break
+  bathroom_break_minutes: 5            # Duration of each scheduled break
   bathroom_break_interval_hours: 2     # How often breaks are enforced
   grace_retries: 3                     # Violations allowed before a hard lock is applied
   hard_lock_minutes: 40                # How long the hard lock lasts once grace retries are exhausted
@@ -96,7 +96,7 @@ files:
 
 | `monitoring.check_frequency_seconds` | Seconds between each title check | `60` |
 | `timeouts.blacklist_timeout_minutes` | Minutes the browser stays blocked during a grace retry | `1` |
-| `timeouts.bathroom_break_minutes` | Duration of each break in minutes | `4` |
+| `timeouts.bathroom_break_minutes` | Duration of each break in minutes | `5` |
 | `timeouts.bathroom_break_interval_hours` | Hours between scheduled breaks | `2` |
 | `timeouts.grace_retries` | Violations allowed within the reset window before a hard lock is applied | `3` |
 | `timeouts.hard_lock_minutes` | Minutes the browser stays hard-locked once grace retries are exhausted | `40` |
@@ -177,7 +177,7 @@ The daemon tracks one of four states at any given time.
 | **Normal** | No active block or break | Allowed to run | `backgrounds.normal` |
 | **Grace Blocked** | Blacklist match; `violation_count` ≤ `grace_retries` | Killed; blocked for `blacklist_timeout_minutes` | `backgrounds.blocked` |
 | **Hard Locked** | `violation_count` exceeds `grace_retries` | Killed; blocked for `hard_lock_minutes` | `backgrounds.blocked` |
-| **Bathroom Break** | Break interval elapsed (only triggered when not already blocked) | Killed; blocked for `bathroom_break_minutes` | `backgrounds.bathroom_break` |
+| **Bathroom Break** | Break interval elapsed (only triggered when not already blocked) | Killed; blocked for `bathroom_break_minutes`, then relaunched | `backgrounds.bathroom_break` |
 
 ### Transitions
 
@@ -190,7 +190,7 @@ The daemon tracks one of four states at any given time.
 | Grace Blocked | Block timer expires AND `retry_reset_minutes` of quiet time | Normal (count resets) |
 | Hard Locked | Another blacklist match while still locked | Hard Locked (timer re-extended) |
 | Hard Locked | Block timer expires AND `retry_reset_minutes` of quiet time | Normal (count resets) |
-| Bathroom Break | Break duration (`bathroom_break_minutes`) elapsed | Normal |
+| Bathroom Break | Break duration (`bathroom_break_minutes`) elapsed | Normal (daemon relaunches the browser with `browser.args` and `browser.url`, unless one is already running) |
 
 ### Violation counter
 
