@@ -110,7 +110,7 @@ files:
 
 ## Pattern Files
 
-Both files contain one regex pattern per line. Lines starting with `#` and blank lines are ignored. Patterns are case-sensitive by default; prefix with `(?i)` for case-insensitive matching.
+Both files contain one regex pattern per line. Lines starting with `#` and blank lines are ignored. All patterns are matched case-insensitively, so `(?i)` is optional.
 
 ### blacklist.txt
 
@@ -132,7 +132,12 @@ Titles matching these patterns are **never** blocked, even if they also match th
 (?i).*education.*
 (?i).*medical.*
 (?i).*research.*
+
+# Allow a specific title that contains a blocked word ("escape")
+.*Madagascar:?\s*Escape\s*(2|to)\s*Africa.*
 ```
+
+A whitelist match overrides **every** blacklist pattern, so keep whitelist entries as specific as you can. Allow a particular movie or show by name (as above) rather than a broad word such as `kids` or `music`, which would also let through any inappropriate title that happens to contain it.
 
 ---
 

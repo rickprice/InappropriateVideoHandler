@@ -4,3 +4,6 @@
 .*[Ee]ducation.*
 .*[Mm]edical.*
 .*[Ss]cience.*
+# Kids' movie music videos whose titles contain otherwise-blocked words
+# (e.g. "The FULL Moto Moto Song from Madagascar Escape 2 Africa | TUNE Kids")
+.*Madagascar:?\s*Escape\s*(2|to)\s*Africa.*
